@@ -8,6 +8,8 @@ namespace OBS_Sport_Replay_Controller
     {
         private const int PersistedColumnCount = 4;
         private const int PersistedRowCount = 2;
+        private const int ObsNotReadyStatus = 207;
+        private const int DiscoveryAttempts = 4;
         private static readonly string LayoutFilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "OBS Sport Replay Controller",
@@ -23,9 +25,27 @@ namespace OBS_Sport_Replay_Controller
         private bool restoringWindowSettings;
         private bool restoringConnectionSettings;
         private readonly ObsWebSocketClient obsWebSocketClient = new();
+        private readonly SettingsForm settingsForm;
+        private readonly TextBox hostTextBox;
+        private readonly NumericUpDown portNumericUpDown;
+        private readonly TextBox passwordTextBox;
+        private readonly CheckBox rememberPasswordCheckBox;
+        private readonly Button connectButton;
+        private readonly Button disconnectButton;
+        private readonly Label connectionStatusLabel;
+        private readonly ComboBox osrpSourceComboBox;
+        private readonly Label osrpSourcesStatusLabel;
+        private readonly Label connectionSettingsStatusLabel;
+        private readonly CheckBox alwaysOnTopCheckBox;
         private bool closeCleanupStarted;
         private bool allowFormClose;
         private int sourceDiscoveryGeneration;
+        private int activityGeneration;
+        private long activityConnectionId;
+        private long processedEventRevision;
+        private long selectionEventRevision;
+        private bool? selectedSourceActive;
+        private bool sceneCollectionChanging;
         private Button? pressedReplayButton;
         private Button? draggedReplayButton;
         private Point replayButtonMouseDownLocation;
@@ -37,10 +57,24 @@ namespace OBS_Sport_Replay_Controller
         public Form1()
         {
             InitializeComponent();
+            settingsForm = new SettingsForm();
+            hostTextBox = settingsForm.hostTextBox;
+            portNumericUpDown = settingsForm.portNumericUpDown;
+            passwordTextBox = settingsForm.passwordTextBox;
+            rememberPasswordCheckBox = settingsForm.rememberPasswordCheckBox;
+            connectButton = settingsForm.connectButton;
+            disconnectButton = settingsForm.disconnectButton;
+            connectionStatusLabel = settingsForm.connectionStatusLabel;
+            osrpSourceComboBox = settingsForm.osrpSourceComboBox;
+            osrpSourcesStatusLabel = settingsForm.osrpSourcesStatusLabel;
+            connectionSettingsStatusLabel = settingsForm.connectionSettingsStatusLabel;
+            alwaysOnTopCheckBox = settingsForm.alwaysOnTopCheckBox;
+            alwaysOnTopCheckBox.CheckedChanged += AlwaysOnTopCheckBox_CheckedChanged;
             RestoreButtonLayout();
             RestoreWindowSettings();
             RestoreConnectionSettings();
             obsWebSocketClient.ConnectionStateChanged += ObsWebSocketClient_ConnectionStateChanged;
+            obsWebSocketClient.ObsEventReceived += ObsWebSocketClient_ObsEventReceived;
             connectButton.Click += ConnectButton_Click;
             disconnectButton.Click += DisconnectButton_Click;
             osrpSourceComboBox.SelectedIndexChanged += OsrpSourceComboBox_SelectedIndexChanged;
@@ -62,6 +96,12 @@ namespace OBS_Sport_Replay_Controller
         private void Form1_Load(object? sender, EventArgs e)
         {
             UpdateResponsiveLayouts();
+        }
+
+        private void SetupButton_Click(object? sender, EventArgs e)
+        {
+            if (!settingsForm.Visible) settingsForm.Show(this);
+            else { settingsForm.BringToFront(); settingsForm.Activate(); }
         }
 
         private async void ConnectButton_Click(object? sender, EventArgs e)
@@ -148,13 +188,16 @@ namespace OBS_Sport_Replay_Controller
                 return;
             }
 
+            activityConnectionId = obsWebSocketClient.ConnectionId;
+            processedEventRevision = obsWebSocketClient.EventRevision;
+            sceneCollectionChanging = obsWebSocketClient.IsSceneCollectionChanging;
             UpdateConnectionControls(state);
             sourceDiscoveryGeneration++;
             ClearOsrpSources(state == ObsWebSocketConnectionState.Connected
                 ? "Discovering OSRP sources..."
                 : "Not connected to OBS.");
 
-            if (state == ObsWebSocketConnectionState.Connected)
+            if (state == ObsWebSocketConnectionState.Connected && !sceneCollectionChanging)
             {
                 _ = DiscoverOsrpSourcesAsync(sourceDiscoveryGeneration);
             }
@@ -165,10 +208,37 @@ namespace OBS_Sport_Replay_Controller
             string? preferredInputUuid = null,
             bool selectFirstIfNoPreferred = true)
         {
+            long connectionId = obsWebSocketClient.ConnectionId;
             try
             {
-                IReadOnlyList<ObsInput> sources = await obsWebSocketClient.GetInputListAsync();
-                if (closeCleanupStarted || generation != sourceDiscoveryGeneration || !obsWebSocketClient.IsConnected)
+                if (connectionId == 0 || obsWebSocketClient.IsSceneCollectionChanging)
+                {
+                    return;
+                }
+
+                IReadOnlyList<ObsInput> sources;
+                for (int attempt = 1; ; attempt++)
+                {
+                    if (closeCleanupStarted || generation != sourceDiscoveryGeneration ||
+                        connectionId != obsWebSocketClient.ConnectionId || obsWebSocketClient.IsSceneCollectionChanging)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+                        sources = await obsWebSocketClient.GetInputListAsync(timeout.Token);
+                        break;
+                    }
+                    catch (ObsWebSocketRequestException exception) when (exception.Code == ObsNotReadyStatus && attempt < DiscoveryAttempts)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(750));
+                    }
+                }
+
+                if (closeCleanupStarted || generation != sourceDiscoveryGeneration ||
+                    connectionId != obsWebSocketClient.ConnectionId || obsWebSocketClient.IsSceneCollectionChanging)
                 {
                     return;
                 }
@@ -204,11 +274,18 @@ namespace OBS_Sport_Replay_Controller
                 osrpSourceComboBox.Enabled = sources.Count > 0;
                 UpdateSelectedOsrpSource();
             }
+            catch (ObsWebSocketRequestException exception) when (exception.Code == ObsNotReadyStatus)
+            {
+                if (!closeCleanupStarted && generation == sourceDiscoveryGeneration &&
+                    connectionId == obsWebSocketClient.ConnectionId && !obsWebSocketClient.IsSceneCollectionChanging)
+                {
+                    osrpSourcesStatusLabel.Text = "OBS is not ready. Finish loading OBS, then reconnect.";
+                }
+            }
             catch (Exception)
             {
-                if (!closeCleanupStarted &&
-                    generation == sourceDiscoveryGeneration &&
-                    obsWebSocketClient.IsConnected)
+                if (!closeCleanupStarted && generation == sourceDiscoveryGeneration &&
+                    connectionId == obsWebSocketClient.ConnectionId && !obsWebSocketClient.IsSceneCollectionChanging)
                 {
                     osrpSourcesStatusLabel.Text = "Source discovery failed. Check the OBS connection.";
                 }
@@ -222,6 +299,9 @@ namespace OBS_Sport_Replay_Controller
             osrpSourceComboBox.Enabled = false;
             SelectedInputUuid = null;
             SelectedInputName = null;
+            activityGeneration++;
+            selectedSourceActive = null;
+            UpdateSourceIndicator();
             osrpSourcesStatusLabel.Text = status;
         }
 
@@ -232,16 +312,181 @@ namespace OBS_Sport_Replay_Controller
 
         private void UpdateSelectedOsrpSource()
         {
-            if (osrpSourceComboBox.SelectedItem is ObsInput selectedSource)
+            string? previousUuid = SelectedInputUuid;
+            ObsInput? selectedSource = osrpSourceComboBox.SelectedItem as ObsInput;
+            SelectedInputUuid = selectedSource?.InputUuid;
+            SelectedInputName = selectedSource?.InputName;
+            if (previousUuid != SelectedInputUuid)
             {
-                SelectedInputUuid = selectedSource.InputUuid;
-                SelectedInputName = selectedSource.InputName;
+                activityGeneration++;
+                selectionEventRevision = obsWebSocketClient.EventRevision;
+                selectedSourceActive = null;
+                UpdateSourceIndicator();
+                if (SelectedInputUuid != null && !sceneCollectionChanging && !obsWebSocketClient.IsSceneCollectionChanging)
+                {
+                    _ = RefreshSelectedSourceActivityAsync();
+                }
             }
-            else
+        }
+
+        private void ObsWebSocketClient_ObsEventReceived(object? sender, ObsWebSocketEventArgs e)
+        {
+            if (IsDisposed || Disposing || !IsHandleCreated)
             {
-                SelectedInputUuid = null;
-                SelectedInputName = null;
+                return;
             }
+
+            try
+            {
+                BeginInvoke(new Action(() => ApplyObsEvent(e)));
+            }
+            catch (InvalidOperationException) when (IsDisposed || Disposing || !IsHandleCreated)
+            {
+            }
+        }
+
+        private void ApplyObsEvent(ObsWebSocketEventArgs e)
+        {
+            if (closeCleanupStarted || e.ConnectionId != obsWebSocketClient.ConnectionId ||
+                e.ConnectionId != activityConnectionId)
+            {
+                return;
+            }
+
+            processedEventRevision = Math.Max(processedEventRevision, e.Revision);
+            if (e.EventType == "CurrentSceneCollectionChanging")
+            {
+                sceneCollectionChanging = true;
+                sourceDiscoveryGeneration++;
+                ClearOsrpSources("OBS scene collection is changing.");
+            }
+            else if (e.EventType == "CurrentSceneCollectionChanged")
+            {
+                sceneCollectionChanging = false;
+                sourceDiscoveryGeneration++;
+                ClearOsrpSources("Discovering OSRP sources...");
+                _ = DiscoverOsrpSourcesAsync(sourceDiscoveryGeneration);
+            }
+            else if (!sceneCollectionChanging && e.EventData.ValueKind == JsonValueKind.Object)
+            {
+                string? uuid = e.EventData.TryGetProperty("inputUuid", out JsonElement uuidValue) &&
+                    uuidValue.ValueKind == JsonValueKind.String ? uuidValue.GetString() : null;
+                if (e.EventType == "InputActiveStateChanged" && uuid == null)
+                {
+                    activityGeneration++;
+                    selectedSourceActive = null;
+                }
+                else if (uuid == SelectedInputUuid && uuid != null)
+                {
+                    if (e.EventType == "InputActiveStateChanged" && e.Revision > selectionEventRevision)
+                    {
+                        activityGeneration++;
+                        selectedSourceActive = e.EventData.TryGetProperty("videoActive", out JsonElement activeValue) &&
+                            activeValue.ValueKind is JsonValueKind.True or JsonValueKind.False
+                                ? activeValue.GetBoolean()
+                                : null;
+                        UpdateSourceIndicator();
+                    }
+                    else if (e.EventType == "InputRemoved")
+                    {
+                        sourceDiscoveryGeneration++;
+                        ClearOsrpSources("Selected source was removed. Discovering sources...");
+                        _ = DiscoverOsrpSourcesAsync(sourceDiscoveryGeneration, uuid, selectFirstIfNoPreferred: false);
+                    }
+                    else if (e.EventType == "InputNameChanged" &&
+                        e.EventData.TryGetProperty("inputName", out JsonElement nameValue) &&
+                        nameValue.ValueKind == JsonValueKind.String && nameValue.GetString() is string name)
+                    {
+                        int index = osrpSourceComboBox.SelectedIndex;
+                        if (index >= 0)
+                        {
+                            osrpSourceComboBox.Items[index] = new ObsInput(name, uuid);
+                            osrpSourceComboBox.SelectedIndex = index;
+                            UpdateSelectedOsrpSource();
+                        }
+                    }
+                }
+            }
+            else if (!sceneCollectionChanging && e.EventType == "InputActiveStateChanged")
+            {
+                activityGeneration++;
+                selectedSourceActive = null;
+            }
+
+            if (selectedSourceActive == null && SelectedInputUuid != null &&
+                !sceneCollectionChanging && !obsWebSocketClient.IsSceneCollectionChanging &&
+                processedEventRevision == obsWebSocketClient.EventRevision)
+            {
+                _ = RefreshSelectedSourceActivityAsync();
+            }
+
+            UpdateSourceIndicator();
+        }
+
+        private async Task RefreshSelectedSourceActivityAsync()
+        {
+            string? uuid = SelectedInputUuid;
+            long connectionId = obsWebSocketClient.ConnectionId;
+            if (uuid == null || connectionId == 0 || connectionId != activityConnectionId ||
+                sceneCollectionChanging || obsWebSocketClient.IsSceneCollectionChanging)
+            {
+                return;
+            }
+
+            int generation = ++activityGeneration;
+            long revision = obsWebSocketClient.EventRevision;
+            try
+            {
+                using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+                bool active = await obsWebSocketClient.GetSourceActiveAsync(uuid, timeout.Token);
+                if (closeCleanupStarted || generation != activityGeneration ||
+                    connectionId != obsWebSocketClient.ConnectionId || uuid != SelectedInputUuid ||
+                    sceneCollectionChanging || obsWebSocketClient.IsSceneCollectionChanging)
+                {
+                    return;
+                }
+
+                if (revision != obsWebSocketClient.EventRevision || revision != processedEventRevision)
+                {
+                    if (processedEventRevision == obsWebSocketClient.EventRevision)
+                    {
+                        _ = RefreshSelectedSourceActivityAsync();
+                    }
+                    return;
+                }
+
+                selectedSourceActive = active;
+                UpdateSourceIndicator();
+            }
+            catch (Exception)
+            {
+                if (!closeCleanupStarted && generation == activityGeneration &&
+                    connectionId == obsWebSocketClient.ConnectionId && uuid == SelectedInputUuid &&
+                    !sceneCollectionChanging && !obsWebSocketClient.IsSceneCollectionChanging)
+                {
+                    selectedSourceActive = null;
+                    UpdateSourceIndicator();
+                    osrpSourcesStatusLabel.Text = "Unable to determine source activation. Check OBS and reselect the source.";
+                }
+            }
+        }
+
+        private void UpdateSourceIndicator()
+        {
+            string status = !obsWebSocketClient.IsConnected ? "OBS disconnected"
+                : IsSourceConfirmedActive() ? "OSRP source active"
+                : "OSRP source inactive or unknown";
+            sourceStatusPanel.AccessibleName = status;
+            setupButton.AccessibleDescription = status;
+            sourceStatusPanel.IndicatorColor = !obsWebSocketClient.IsConnected ? Color.Gray
+                : IsSourceConfirmedActive() ? Color.LimeGreen : Color.IndianRed;
+        }
+
+        private bool IsSourceConfirmedActive()
+        {
+            return obsWebSocketClient.IsConnected && activityConnectionId == obsWebSocketClient.ConnectionId &&
+                SelectedInputUuid != null && selectedSourceActive == true && !sceneCollectionChanging &&
+                !obsWebSocketClient.IsSceneCollectionChanging && processedEventRevision == obsWebSocketClient.EventRevision;
         }
 
         private void UpdateConnectionControls(ObsWebSocketConnectionState state)
@@ -267,9 +512,11 @@ namespace OBS_Sport_Replay_Controller
             }
 
             closeCleanupStarted = true;
+            SaveWindowSettings();
             connectButton.Enabled = false;
             disconnectButton.Enabled = false;
             obsWebSocketClient.ConnectionStateChanged -= ObsWebSocketClient_ConnectionStateChanged;
+            obsWebSocketClient.ObsEventReceived -= ObsWebSocketClient_ObsEventReceived;
 
             try
             {
@@ -286,6 +533,7 @@ namespace OBS_Sport_Replay_Controller
             }
             finally
             {
+                settingsForm.Dispose();
                 allowFormClose = true;
                 Close();
             }
@@ -307,16 +555,7 @@ namespace OBS_Sport_Replay_Controller
 
         private void UpdateResponsiveLayouts()
         {
-            UpdateConnectionLayout();
             UpdateReplayLayout();
-        }
-
-        private void UpdateConnectionLayout()
-        {
-            if (connectionScrollPanel.ClientSize.Width > 0)
-            {
-                connectionSettingsLayout.Width = connectionScrollPanel.ClientSize.Width;
-            }
         }
 
         private void UpdateReplayLayout()
@@ -327,12 +566,10 @@ namespace OBS_Sport_Replay_Controller
                 return;
             }
 
-            int columns = availableWidth >= 560 ? 4 : availableWidth >= 360 ? 3 : 2;
-            int rows = (GetReplayButtons().Length + columns - 1) / columns;
-            int availableHeight = replayControlsScrollPanel.ClientSize.Height;
-            int buttonHeight = availableHeight > 0
-                ? Math.Clamp((availableHeight - 4) / rows, 44, 100)
-                : 58;
+            float dpiScale = DeviceDpi / 96F;
+            int columns = availableWidth >= 380 * dpiScale ? 4 : availableWidth >= 285 * dpiScale ? 3 : 2;
+            int cellCount = GetReplayButtons().Length + 1;
+            int rows = (cellCount + columns - 1) / columns;
             Button[] buttonOrder = GetLogicalButtonOrder();
 
             replayControlsLayout.SuspendLayout();
@@ -347,11 +584,9 @@ namespace OBS_Sport_Replay_Controller
             replayControlsLayout.RowStyles.Clear();
             for (int row = 0; row < rows; row++)
             {
-                replayControlsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, buttonHeight));
+                replayControlsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F / rows));
             }
 
-            replayControlsLayout.Width = availableWidth;
-            replayControlsLayout.Height = rows * buttonHeight;
             ArrangeButtons(buttonOrder, columns);
             SetReplayButtonFont(availableWidth);
             replayControlsLayout.ResumeLayout(true);
@@ -373,6 +608,7 @@ namespace OBS_Sport_Replay_Controller
 
         private void ArrangeButtons(IReadOnlyList<Button> buttonOrder, int columns)
         {
+            replayControlsLayout.Controls.Remove(setupButton);
             foreach (Button button in GetReplayButtons())
             {
                 replayControlsLayout.Controls.Remove(button);
@@ -382,6 +618,9 @@ namespace OBS_Sport_Replay_Controller
             {
                 replayControlsLayout.Controls.Add(buttonOrder[index], index % columns, index / columns);
             }
+
+            int setupIndex = buttonOrder.Count;
+            replayControlsLayout.Controls.Add(setupButton, setupIndex % columns, setupIndex / columns);
         }
 
         private void ReplayButton_MouseDown(object? sender, MouseEventArgs e)
@@ -414,7 +653,9 @@ namespace OBS_Sport_Replay_Controller
             {
                 pressedReplayButton = null;
                 draggedReplayButton = button;
-                button.DoDragDrop(button, DragDropEffects.Move);
+                DataObject data = new();
+                data.SetData(typeof(Button), button);
+                button.DoDragDrop(data, DragDropEffects.Move);
             }
         }
 
@@ -454,6 +695,15 @@ namespace OBS_Sport_Replay_Controller
             }
 
             string selectedInputUuid = selectedSource.InputUuid;
+            long connectionId = obsWebSocketClient.ConnectionId;
+            long eventRevision = obsWebSocketClient.EventRevision;
+            int selectedActivityGeneration = activityGeneration;
+            if (!CanTriggerReplay(selectedInputUuid, connectionId, eventRevision, selectedActivityGeneration))
+            {
+                osrpSourcesStatusLabel.Text = "Replay commands require an active OSRP source.";
+                return;
+            }
+
             string? hotkeyName = GetHotkeyName(button);
             if (hotkeyName == null)
             {
@@ -464,7 +714,7 @@ namespace OBS_Sport_Replay_Controller
             {
                 using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
                 IReadOnlyList<ObsInput> currentSources = await obsWebSocketClient.GetInputListAsync(timeout.Token);
-                if (!obsWebSocketClient.IsConnected ||
+                if (!CanTriggerReplay(selectedInputUuid, connectionId, eventRevision, selectedActivityGeneration) ||
                     osrpSourceComboBox.SelectedItem is not ObsInput stillSelected ||
                     stillSelected.InputUuid != selectedInputUuid)
                 {
@@ -491,9 +741,14 @@ namespace OBS_Sport_Replay_Controller
                     return;
                 }
 
-                osrpSourceComboBox.Items[sourceIndex] = resolvedSource;
-                osrpSourceComboBox.SelectedIndex = sourceIndex;
-                if (SelectedInputUuid != resolvedSource.InputUuid || !obsWebSocketClient.IsConnected)
+                if (stillSelected.InputName != resolvedSource.InputName)
+                {
+                    osrpSourceComboBox.Items[sourceIndex] = resolvedSource;
+                    osrpSourceComboBox.SelectedIndex = sourceIndex;
+                    UpdateSelectedOsrpSource();
+                }
+
+                if (!CanTriggerReplay(selectedInputUuid, connectionId, eventRevision, selectedActivityGeneration))
                 {
                     return;
                 }
@@ -514,6 +769,15 @@ namespace OBS_Sport_Replay_Controller
                     osrpSourcesStatusLabel.Text = "Hotkey request failed. Check the OBS connection and source selection.";
                 }
             }
+        }
+
+        private bool CanTriggerReplay(string uuid, long connectionId, long eventRevision, int generation)
+        {
+            return !closeCleanupStarted && connectionId != 0 && connectionId == activityConnectionId &&
+                connectionId == obsWebSocketClient.ConnectionId && uuid == SelectedInputUuid &&
+                generation == activityGeneration && selectedSourceActive == true &&
+                !sceneCollectionChanging && !obsWebSocketClient.IsSceneCollectionChanging &&
+                eventRevision == processedEventRevision && eventRevision == obsWebSocketClient.EventRevision;
         }
 
         private async Task RediscoverAfterTargetFailureAsync(string inputUuid)
@@ -840,6 +1104,16 @@ namespace OBS_Sport_Replay_Controller
                 restoringWindowSettings = true;
                 alwaysOnTopCheckBox.Checked = settings.AlwaysOnTop;
                 TopMost = settings.AlwaysOnTop;
+                float scale = DeviceDpi / 96F;
+                if (settings.Width is > 0 and < 100000 && settings.Height is > 0 and < 100000 &&
+                    settings.Width.Value * scale >= MinimumSize.Width && settings.Height.Value * scale >= MinimumSize.Height)
+                {
+                    Rectangle workArea = Screen.FromControl(this).WorkingArea;
+                    int width = (int)Math.Round(settings.Width.Value * scale);
+                    int height = (int)Math.Round(settings.Height.Value * scale);
+                    Size = new Size(Math.Max(MinimumSize.Width, Math.Min(width, workArea.Width)),
+                        Math.Max(MinimumSize.Height, Math.Min(height, workArea.Height)));
+                }
             }
             catch (JsonException)
             {
@@ -867,8 +1141,15 @@ namespace OBS_Sport_Replay_Controller
                 }
 
                 Directory.CreateDirectory(directory);
+                Rectangle normal = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                float scale = DeviceDpi / 96F;
                 string json = JsonSerializer.Serialize(
-                    new WindowSettings { AlwaysOnTop = alwaysOnTopCheckBox.Checked },
+                    new WindowSettings
+                    {
+                        AlwaysOnTop = alwaysOnTopCheckBox.Checked,
+                        Width = (int)Math.Round(normal.Width / scale),
+                        Height = (int)Math.Round(normal.Height / scale)
+                    },
                     new JsonSerializerOptions { WriteIndented = true });
                 File.WriteAllText(WindowSettingsFilePath, json);
             }
@@ -956,6 +1237,8 @@ namespace OBS_Sport_Replay_Controller
         private sealed class WindowSettings
         {
             public bool AlwaysOnTop { get; set; }
+            public int? Width { get; set; }
+            public int? Height { get; set; }
         }
 
         private sealed class ConnectionSettings

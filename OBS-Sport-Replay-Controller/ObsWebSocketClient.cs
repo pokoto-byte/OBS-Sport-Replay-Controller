@@ -12,10 +12,12 @@ namespace OBS_Sport_Replay_Controller
         private const int HelloOpcode = 0;
         private const int IdentifyOpcode = 1;
         private const int IdentifiedOpcode = 2;
+        private const int EventOpcode = 5;
         private const int RequestOpcode = 6;
         private const int RequestResponseOpcode = 7;
         private const int ProtocolVersion = 1;
         private const int ReceiveBufferSize = 4096;
+        private const int EventSubscriptions = (1 << 12) - 1 | (1 << 17);
         private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(2);
         private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(10);
 
@@ -27,8 +29,10 @@ namespace OBS_Sport_Replay_Controller
         private ConnectionContext? activeConnection;
         private ObsWebSocketConnectionState state = ObsWebSocketConnectionState.Disconnected;
         private bool disposed;
+        private long nextConnectionId;
 
         public event EventHandler<ObsWebSocketConnectionStateChangedEventArgs>? ConnectionStateChanged;
+        public event EventHandler<ObsWebSocketEventArgs>? ObsEventReceived;
 
         public ObsWebSocketConnectionState State
         {
@@ -42,6 +46,49 @@ namespace OBS_Sport_Replay_Controller
         }
 
         public bool IsConnected => State == ObsWebSocketConnectionState.Connected;
+
+        public long ConnectionId
+        {
+            get
+            {
+                lock (stateLock)
+                {
+                    return state == ObsWebSocketConnectionState.Connected ? activeConnection?.Id ?? 0 : 0;
+                }
+            }
+        }
+
+        public long EventRevision
+        {
+            get
+            {
+                lock (stateLock)
+                {
+                    return activeConnection == null ? 0 : Interlocked.Read(ref activeConnection.EventRevision);
+                }
+            }
+        }
+
+        public bool IsSceneCollectionChanging
+        {
+            get
+            {
+                lock (stateLock)
+                {
+                    return activeConnection != null && Volatile.Read(ref activeConnection.SceneCollectionChanging) != 0;
+                }
+            }
+        }
+
+        public async Task<bool> GetSourceActiveAsync(string sourceUuid, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(sourceUuid);
+            JsonElement response = await RequestAsync(
+                "GetSourceActive",
+                new Dictionary<string, string> { ["sourceUuid"] = sourceUuid },
+                cancellationToken).ConfigureAwait(false);
+            return response.GetProperty("videoActive").GetBoolean();
+        }
 
         public async Task<IReadOnlyList<ObsInput>> GetInputListAsync(CancellationToken cancellationToken = default)
         {
@@ -169,7 +216,7 @@ namespace OBS_Sport_Replay_Controller
                 {
                     ObjectDisposedException.ThrowIf(disposed, this);
                     ThrowIfConnectionActiveLocked();
-                    connection = new ConnectionContext(password, cancellationToken);
+                    connection = new ConnectionContext(++nextConnectionId, password, cancellationToken);
                     activeConnection = connection;
                     connectingArgs = ChangeStateLocked(ObsWebSocketConnectionState.Connecting);
                 }
@@ -394,10 +441,39 @@ namespace OBS_Sport_Replay_Controller
                 case IdentifiedOpcode:
                     connection.Handshake.TrySetResult();
                     break;
+                case EventOpcode:
+                    HandleEvent(connection, root);
+                    break;
                 case RequestResponseOpcode:
                     HandleRequestResponse(connection, root);
                     break;
             }
+        }
+
+        private void HandleEvent(ConnectionContext connection, JsonElement root)
+        {
+            JsonElement data = root.GetProperty("d");
+            string? type = data.GetProperty("eventType").GetString();
+            if (type is not ("InputActiveStateChanged" or "InputNameChanged" or "InputRemoved" or
+                "InputCreated" or "CurrentSceneCollectionChanging" or "CurrentSceneCollectionChanged"))
+            {
+                return;
+            }
+
+            JsonElement eventData = data.TryGetProperty("eventData", out JsonElement value)
+                ? value.Clone()
+                : default;
+            if (type == "CurrentSceneCollectionChanging")
+            {
+                Volatile.Write(ref connection.SceneCollectionChanging, 1);
+            }
+            else if (type == "CurrentSceneCollectionChanged")
+            {
+                Volatile.Write(ref connection.SceneCollectionChanging, 0);
+            }
+
+            long revision = Interlocked.Increment(ref connection.EventRevision);
+            ObsEventReceived?.Invoke(this, new ObsWebSocketEventArgs(connection.Id, revision, type, eventData));
         }
 
         private static void HandleRequestResponse(ConnectionContext connection, JsonElement root)
@@ -412,6 +488,7 @@ namespace OBS_Sport_Replay_Controller
 
             JsonElement status = data.GetProperty("requestStatus");
             bool succeeded = status.GetProperty("result").GetBoolean();
+            int code = status.GetProperty("code").GetInt32();
             string? error = null;
             if (!succeeded)
             {
@@ -442,7 +519,7 @@ namespace OBS_Sport_Replay_Controller
             }
             else
             {
-                completion.TrySetException(new InvalidOperationException(error));
+                completion.TrySetException(new ObsWebSocketRequestException(code, error));
             }
         }
 
@@ -474,6 +551,7 @@ namespace OBS_Sport_Replay_Controller
                 writer.WriteNumber("op", IdentifyOpcode);
                 writer.WriteStartObject("d");
                 writer.WriteNumber("rpcVersion", rpcVersion);
+                writer.WriteNumber("eventSubscriptions", EventSubscriptions);
                 if (authentication != null)
                 {
                     writer.WriteString("authentication", authentication);
@@ -655,13 +733,18 @@ namespace OBS_Sport_Replay_Controller
             private readonly CancellationTokenSource cancellation;
             private readonly object sync = new();
             private bool released;
+            public long EventRevision;
+            public int SceneCollectionChanging;
 
-            public ConnectionContext(string? password, CancellationToken cancellationToken)
+            public ConnectionContext(long id, string? password, CancellationToken cancellationToken)
             {
+                Id = id;
                 Password = password;
                 cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 Token = cancellation.Token;
             }
+
+            public long Id { get; }
 
             public ClientWebSocket Socket { get; } = new();
 
@@ -719,6 +802,19 @@ namespace OBS_Sport_Replay_Controller
     }
 
     public sealed record ObsInput(string InputName, string InputUuid);
+
+    public sealed class ObsWebSocketRequestException(int code, string? message) : InvalidOperationException(message)
+    {
+        public int Code { get; } = code;
+    }
+
+    public sealed class ObsWebSocketEventArgs(long connectionId, long revision, string eventType, JsonElement eventData) : EventArgs
+    {
+        public long ConnectionId { get; } = connectionId;
+        public long Revision { get; } = revision;
+        public string EventType { get; } = eventType;
+        public JsonElement EventData { get; } = eventData;
+    }
 
     public enum ObsWebSocketConnectionState
     {
