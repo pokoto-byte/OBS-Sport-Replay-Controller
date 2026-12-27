@@ -26,6 +26,7 @@ namespace OBS_Sport_Replay_Controller
         private bool restoringConnectionSettings;
         private readonly ObsWebSocketClient obsWebSocketClient = new();
         private readonly SettingsForm settingsForm;
+        private readonly ReplayBrowserForm replayBrowserForm;
         private readonly TextBox hostTextBox;
         private readonly NumericUpDown portNumericUpDown;
         private readonly TextBox passwordTextBox;
@@ -58,6 +59,7 @@ namespace OBS_Sport_Replay_Controller
         {
             InitializeComponent();
             settingsForm = new SettingsForm();
+            replayBrowserForm = new ReplayBrowserForm(obsWebSocketClient, () => SelectedInputUuid);
             hostTextBox = settingsForm.hostTextBox;
             portNumericUpDown = settingsForm.portNumericUpDown;
             passwordTextBox = settingsForm.passwordTextBox;
@@ -102,6 +104,20 @@ namespace OBS_Sport_Replay_Controller
         {
             if (!settingsForm.Visible) settingsForm.Show(this);
             else { settingsForm.BringToFront(); settingsForm.Activate(); }
+        }
+
+        private void ReplayBrowserButton_Click(object? sender, EventArgs e)
+        {
+            replayBrowserForm.TopMost = TopMost;
+            if (!replayBrowserForm.Visible)
+            {
+                replayBrowserForm.Show(this);
+            }
+            else
+            {
+                replayBrowserForm.BringToFront();
+                replayBrowserForm.Activate();
+            }
         }
 
         private async void ConnectButton_Click(object? sender, EventArgs e)
@@ -533,6 +549,7 @@ namespace OBS_Sport_Replay_Controller
             }
             finally
             {
+                replayBrowserForm.Dispose();
                 settingsForm.Dispose();
                 allowFormClose = true;
                 Close();
@@ -547,6 +564,7 @@ namespace OBS_Sport_Replay_Controller
         private void AlwaysOnTopCheckBox_CheckedChanged(object? sender, EventArgs e)
         {
             TopMost = alwaysOnTopCheckBox.Checked;
+            replayBrowserForm.TopMost = TopMost;
             if (!restoringWindowSettings)
             {
                 SaveWindowSettings();
@@ -568,7 +586,7 @@ namespace OBS_Sport_Replay_Controller
 
             float dpiScale = DeviceDpi / 96F;
             int columns = availableWidth >= 380 * dpiScale ? 4 : availableWidth >= 285 * dpiScale ? 3 : 2;
-            int cellCount = GetReplayButtons().Length + 1;
+            int cellCount = GetReplayButtons().Length + 2;
             int rows = (cellCount + columns - 1) / columns;
             Button[] buttonOrder = GetLogicalButtonOrder();
 
@@ -595,7 +613,7 @@ namespace OBS_Sport_Replay_Controller
         private void SetReplayButtonFont(int availableWidth)
         {
             float fontSize = availableWidth < 260 ? 7.5F : 8F;
-            foreach (Button button in GetReplayButtons())
+            foreach (Button button in GetReplayButtons().Append(replayBrowserButton))
             {
                 if (Math.Abs(button.Font.Size - fontSize) > 0.01F)
                 {
@@ -608,6 +626,7 @@ namespace OBS_Sport_Replay_Controller
 
         private void ArrangeButtons(IReadOnlyList<Button> buttonOrder, int columns)
         {
+            replayControlsLayout.Controls.Remove(replayBrowserButton);
             replayControlsLayout.Controls.Remove(setupButton);
             foreach (Button button in GetReplayButtons())
             {
@@ -619,7 +638,10 @@ namespace OBS_Sport_Replay_Controller
                 replayControlsLayout.Controls.Add(buttonOrder[index], index % columns, index / columns);
             }
 
-            int setupIndex = buttonOrder.Count;
+            int replayBrowserIndex = buttonOrder.Count;
+            replayControlsLayout.Controls.Add(replayBrowserButton, replayBrowserIndex % columns, replayBrowserIndex / columns);
+
+            int setupIndex = replayBrowserIndex + 1;
             replayControlsLayout.Controls.Add(setupButton, setupIndex % columns, setupIndex / columns);
         }
 

@@ -13,6 +13,7 @@
         private RoundedReplayButton jumpBackButton;
         private RoundedReplayButton speedDownButton;
         private RoundedReplayButton speedUpButton;
+        private RoundedReplayButton replayBrowserButton;
         private RoundedReplayButton setupButton;
 
         protected override void Dispose(bool disposing)
@@ -39,9 +40,11 @@
             jumpBackButton = new RoundedReplayButton();
             speedDownButton = new RoundedReplayButton();
             speedUpButton = new RoundedReplayButton();
+            replayBrowserButton = new RoundedReplayButton();
             setupButton = new RoundedReplayButton();
             replayControlsScrollPanel.SuspendLayout();
             replayControlsLayout.SuspendLayout();
+            replayBrowserButton.SuspendLayout();
             setupButton.SuspendLayout();
             SuspendLayout();
             // 
@@ -239,6 +242,23 @@
             speedUpButton.DragOver += ReplayButton_DragOver;
             speedUpButton.MouseDown += ReplayButton_MouseDown;
             //
+            // replayBrowserButton
+            //
+            replayBrowserButton.AllowDrop = false;
+            replayBrowserButton.BackColor = Color.FromArgb(62, 54, 92);
+            replayBrowserButton.BorderColor = Color.FromArgb(184, 151, 255);
+            replayBrowserButton.Dock = DockStyle.Fill;
+            replayBrowserButton.FlatStyle = FlatStyle.Flat;
+            replayBrowserButton.Font = new Font("Segoe UI", 8F, FontStyle.Bold);
+            replayBrowserButton.ForeColor = Color.White;
+            replayBrowserButton.Margin = new Padding(2);
+            replayBrowserButton.Name = "replayBrowserButton";
+            replayBrowserButton.Symbol = ReplaySymbol.None;
+            replayBrowserButton.TabIndex = 8;
+            replayBrowserButton.Text = "REPLAY BROWSER";
+            replayBrowserButton.UseVisualStyleBackColor = false;
+            replayBrowserButton.Click += ReplayBrowserButton_Click;
+            //
             // setupButton
             //
             setupButton.BackColor = Color.FromArgb(38, 43, 50);
@@ -272,6 +292,7 @@
             Resize += Form1_Resize;
             replayControlsScrollPanel.ResumeLayout(false);
             replayControlsLayout.ResumeLayout(false);
+            replayBrowserButton.ResumeLayout(false);
             setupButton.ResumeLayout(false);
             ResumeLayout(false);
         }

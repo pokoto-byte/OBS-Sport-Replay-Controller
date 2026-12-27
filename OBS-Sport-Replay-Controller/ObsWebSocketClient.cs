@@ -85,7 +85,7 @@ namespace OBS_Sport_Replay_Controller
             ArgumentException.ThrowIfNullOrWhiteSpace(sourceUuid);
             JsonElement response = await RequestAsync(
                 "GetSourceActive",
-                new Dictionary<string, string> { ["sourceUuid"] = sourceUuid },
+                new Dictionary<string, object> { ["sourceUuid"] = sourceUuid },
                 cancellationToken).ConfigureAwait(false);
             return response.GetProperty("videoActive").GetBoolean();
         }
@@ -94,7 +94,7 @@ namespace OBS_Sport_Replay_Controller
         {
             JsonElement response = await RequestAsync(
                 "GetInputList",
-                new Dictionary<string, string> { ["inputKind"] = "obs_sport_replay_player" },
+                new Dictionary<string, object> { ["inputKind"] = "obs_sport_replay_player" },
                 cancellationToken).ConfigureAwait(false);
             if (!response.TryGetProperty("inputs", out JsonElement inputs) || inputs.ValueKind != JsonValueKind.Array)
             {
@@ -114,6 +114,30 @@ namespace OBS_Sport_Replay_Controller
             return sources;
         }
 
+        public async Task SetInputSettingsAsync(
+            string inputName,
+            string file,
+            bool autoPlayLatest,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(inputName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(file);
+
+            await RequestAsync(
+                "SetInputSettings",
+                new Dictionary<string, object>
+                {
+                    ["inputName"] = inputName,
+                    ["inputSettings"] = new Dictionary<string, object>
+                    {
+                        ["file"] = file,
+                        ["auto_play_latest_replay"] = autoPlayLatest
+                    },
+                    ["overlay"] = true
+                },
+                cancellationToken).ConfigureAwait(false);
+        }
+
         public async Task TriggerHotkeyByNameAsync(
             string hotkeyName,
             string contextName,
@@ -123,7 +147,7 @@ namespace OBS_Sport_Replay_Controller
             ArgumentException.ThrowIfNullOrWhiteSpace(contextName);
             await RequestAsync(
                 "TriggerHotkeyByName",
-                new Dictionary<string, string>
+                new Dictionary<string, object>
                 {
                     ["hotkeyName"] = hotkeyName,
                     ["contextName"] = contextName
@@ -133,7 +157,7 @@ namespace OBS_Sport_Replay_Controller
 
         public async Task<JsonElement> RequestAsync(
             string requestType,
-            IReadOnlyDictionary<string, string>? requestData = null,
+            IReadOnlyDictionary<string, object>? requestData = null,
             CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(requestType);
@@ -170,9 +194,9 @@ namespace OBS_Sport_Replay_Controller
                     if (requestData != null)
                     {
                         writer.WriteStartObject("requestData");
-                        foreach (KeyValuePair<string, string> entry in requestData)
+                        foreach (KeyValuePair<string, object> entry in requestData)
                         {
-                            writer.WriteString(entry.Key, entry.Value);
+                            WriteRequestValue(writer, entry.Key, entry.Value);
                         }
 
                         writer.WriteEndObject();
@@ -188,6 +212,36 @@ namespace OBS_Sport_Replay_Controller
             finally
             {
                 connection.PendingRequests.TryRemove(requestId, out _);
+            }
+        }
+
+        private static void WriteRequestValue(Utf8JsonWriter writer, string name, object value)
+        {
+            switch (value)
+            {
+                case string stringValue:
+                    writer.WriteString(name, stringValue);
+                    break;
+                case bool boolValue:
+                    writer.WriteBoolean(name, boolValue);
+                    break;
+                case int intValue:
+                    writer.WriteNumber(name, intValue);
+                    break;
+                case long longValue:
+                    writer.WriteNumber(name, longValue);
+                    break;
+                case IReadOnlyDictionary<string, object> objectValues:
+                    writer.WriteStartObject(name);
+                    foreach (KeyValuePair<string, object> entry in objectValues)
+                    {
+                        WriteRequestValue(writer, entry.Key, entry.Value);
+                    }
+                    writer.WriteEndObject();
+                    break;
+                default:
+                    JsonSerializer.Serialize(writer, value, value.GetType());
+                    break;
             }
         }
 
