@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 
 namespace OBS_Sport_Replay_Controller
@@ -18,17 +17,22 @@ namespace OBS_Sport_Replay_Controller
 
         private readonly ObsWebSocketClient obsWebSocketClient;
         private readonly Func<string?> selectedInputUuidProvider;
+        private readonly Func<string?> replayFolderPathProvider;
         private readonly System.Threading.CancellationTokenSource refreshCancellation = new();
         private bool restoringSortOption;
         private int loadingReplay;
         private int refreshGeneration;
         private string? lastReplayDirectory;
 
-        public ReplayBrowserForm(ObsWebSocketClient obsWebSocketClient, Func<string?> selectedInputUuidProvider)
+        public ReplayBrowserForm(
+            ObsWebSocketClient obsWebSocketClient,
+            Func<string?> selectedInputUuidProvider,
+            Func<string?> replayFolderPathProvider)
         {
             InitializeComponent();
             this.obsWebSocketClient = obsWebSocketClient;
             this.selectedInputUuidProvider = selectedInputUuidProvider;
+            this.replayFolderPathProvider = replayFolderPathProvider;
             RestoreSortOption();
             sortComboBox.SelectedIndexChanged += SortComboBox_SelectedIndexChanged;
             obsWebSocketClient.ConnectionStateChanged += ObsWebSocketClient_ConnectionStateChanged;
@@ -84,11 +88,16 @@ namespace OBS_Sport_Replay_Controller
             if (state != ObsWebSocketConnectionState.Connected)
             {
                 refreshGeneration++;
-                lastReplayDirectory = null;
                 replayDataGridView.DataSource = null;
                 replayDataGridView.Rows.Clear();
-                refreshButton.Enabled = false;
-                statusLabel.Text = "Disconnected. Connect to OBS to refresh replay files.";
+                refreshButton.Enabled = state == ObsWebSocketConnectionState.Disconnected;
+                statusLabel.Text = state == ObsWebSocketConnectionState.Disconnected
+                    ? "Disconnected. Refresh can use the configured Replay Folder."
+                    : "Disconnecting from OBS...";
+                if (state == ObsWebSocketConnectionState.Disconnected && Visible)
+                {
+                    _ = RefreshReplaysAsync();
+                }
             }
             else
             {
@@ -126,15 +135,7 @@ namespace OBS_Sport_Replay_Controller
 
         private async Task RefreshReplaysAsync()
         {
-            if (!obsWebSocketClient.IsConnected)
-            {
-                replayDataGridView.DataSource = null;
-                replayDataGridView.Rows.Clear();
-                refreshButton.Enabled = false;
-                statusLabel.Text = "Disconnected. Connect to OBS to refresh replay files.";
-                return;
-            }
-
+            bool obsConnected = obsWebSocketClient.IsConnected;
             refreshButton.Enabled = false;
             replayDataGridView.DataSource = null;
             replayDataGridView.Rows.Clear();
@@ -148,44 +149,47 @@ namespace OBS_Sport_Replay_Controller
             {
                 string? directory = null;
                 bool lastReplayPending = false;
-                try
+                if (obsConnected)
                 {
-                    lastReplayDiagnostic = "GetLastReplayBufferReplay: result pending; code/comment/path unavailable";
-                    using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(refreshCancellation.Token);
-                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                    lastReplayPending = true;
-                    JsonElement lastReplayResponse = await obsWebSocketClient.RequestAsync(
-                        "GetLastReplayBufferReplay",
-                        null,
-                        timeout.Token);
-                    lastReplayPending = false;
-                    lastReplayDiagnostic = "GetLastReplayBufferReplay: succeeded; code/comment unavailable; usable path unknown";
-                    if (lastReplayResponse.TryGetProperty("savedReplayPath", out JsonElement savedReplayPathElement) &&
-                        savedReplayPathElement.ValueKind == JsonValueKind.String)
+                    try
                     {
-                        string? savedReplayPath = savedReplayPathElement.GetString();
-                        if (IsValidMp4File(savedReplayPath))
+                        lastReplayDiagnostic = "GetLastReplayBufferReplay: result pending; code/comment/path unavailable";
+                        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(refreshCancellation.Token);
+                        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                        lastReplayPending = true;
+                        JsonElement lastReplayResponse = await obsWebSocketClient.RequestAsync(
+                            "GetLastReplayBufferReplay",
+                            null,
+                            timeout.Token);
+                        lastReplayPending = false;
+                        lastReplayDiagnostic = "GetLastReplayBufferReplay: succeeded; code/comment unavailable; usable path unknown";
+                        if (lastReplayResponse.TryGetProperty("savedReplayPath", out JsonElement savedReplayPathElement) &&
+                            savedReplayPathElement.ValueKind == JsonValueKind.String)
                         {
-                            directory = Path.GetDirectoryName(savedReplayPath);
+                            string? savedReplayPath = savedReplayPathElement.GetString();
+                            if (IsValidMp4File(savedReplayPath) &&
+                                TryGetUsableDirectory(Path.GetDirectoryName(savedReplayPath), out string replayDirectory))
+                            {
+                                directory = replayDirectory;
+                            }
                         }
+                        lastReplayDiagnostic = $"GetLastReplayBufferReplay: succeeded; code/comment unavailable; usable path {(directory != null ? "yes" : "no")}";
                     }
-                    lastReplayDiagnostic = $"GetLastReplayBufferReplay: succeeded; code/comment unavailable; usable path {(directory != null ? "yes" : "no")}";
-                }
-                catch (Exception exception) when (exception is OperationCanceledException or TimeoutException or ObsWebSocketRequestException)
-                {
-                    lastReplayPending = false;
-                    lastReplayDiagnostic = FormatDiscoveryFailure("GetLastReplayBufferReplay", exception);
-                }
-                finally
-                {
-                    if (lastReplayPending)
+                    catch (Exception exception) when (exception is OperationCanceledException or TimeoutException or ObsWebSocketRequestException)
                     {
-                        lastReplayDiagnostic = "GetLastReplayBufferReplay: failed; code/comment/usable path unavailable";
+                        lastReplayPending = false;
+                        lastReplayDiagnostic = FormatDiscoveryFailure("GetLastReplayBufferReplay", exception);
+                    }
+                    finally
+                    {
+                        if (lastReplayPending)
+                        {
+                            lastReplayDiagnostic = "GetLastReplayBufferReplay: failed; code/comment/usable path unavailable";
+                        }
                     }
                 }
 
-                Exception? recordDirectoryFailure = null;
-                if (directory == null)
+                if (obsConnected && directory == null)
                 {
                     bool recordDirectoryPending = false;
                     try
@@ -204,9 +208,9 @@ namespace OBS_Sport_Replay_Controller
                             recordDirectoryElement.ValueKind == JsonValueKind.String)
                         {
                             string? recordDirectory = recordDirectoryElement.GetString();
-                            if (IsValidDirectory(recordDirectory))
+                            if (TryGetUsableDirectory(recordDirectory, out string usableRecordDirectory))
                             {
-                                directory = recordDirectory;
+                                directory = usableRecordDirectory;
                             }
                         }
                         recordDirectoryDiagnostic = $"GetRecordDirectory: succeeded; code/comment unavailable; usable path {(directory != null ? "yes" : "no")}";
@@ -216,7 +220,6 @@ namespace OBS_Sport_Replay_Controller
                     {
                         recordDirectoryPending = false;
                         recordDirectoryDiagnostic = FormatDiscoveryFailure("GetRecordDirectory", exception);
-                        recordDirectoryFailure = exception;
                     }
                     finally
                     {
@@ -234,11 +237,12 @@ namespace OBS_Sport_Replay_Controller
                 }
 
                 bool usingCachedDirectory = false;
+                bool usingConfiguredDirectory = false;
                 if (directory == null)
                 {
-                    if (IsValidDirectory(lastReplayDirectory))
+                    if (TryGetUsableDirectory(lastReplayDirectory, out string cachedDirectory))
                     {
-                        directory = lastReplayDirectory;
+                        directory = cachedDirectory;
                         usingCachedDirectory = true;
                     }
                     else
@@ -247,16 +251,28 @@ namespace OBS_Sport_Replay_Controller
                     }
                 }
 
+                if (directory == null && TryGetUsableDirectory(replayFolderPathProvider(), out string configuredDirectory))
+                {
+                    directory = configuredDirectory;
+                    usingConfiguredDirectory = true;
+                }
+
                 if (directory == null)
                 {
-                    if (recordDirectoryFailure != null)
+                    string? configuredFolder = replayFolderPathProvider();
+                    statusLabel.Text = !string.IsNullOrWhiteSpace(configuredFolder)
+                        ? "Configured Replay Folder is missing or inaccessible. Choose a valid folder in Setup."
+                        : obsConnected && (lastReplayDiagnostic.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
+                            recordDirectoryDiagnostic.Contains("failed", StringComparison.OrdinalIgnoreCase))
+                            ? "OBS directory discovery failed. Configure a Replay Folder in Setup."
+                            : obsConnected
+                                ? "No usable Replay Buffer directory was found. Configure a Replay Folder in Setup."
+                                : "Disconnected. Connect to OBS or configure a Replay Folder in Setup.";
+                    refreshButton.Enabled = true;
+                    if (obsConnected)
                     {
-                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(recordDirectoryFailure).Throw();
+                        ShowDiscoveryDiagnostic(lastReplayDiagnostic, recordDirectoryDiagnostic);
                     }
-
-                    statusLabel.Text = "No usable Replay Buffer directory was found.";
-                    refreshButton.Enabled = obsWebSocketClient.IsConnected;
-                    ShowDiscoveryDiagnostic(lastReplayDiagnostic, recordDirectoryDiagnostic);
                     return;
                 }
 
@@ -282,16 +298,26 @@ namespace OBS_Sport_Replay_Controller
                     return;
                 }
 
-                lastReplayDirectory = directory;
+                if (!usingConfiguredDirectory)
+                {
+                    lastReplayDirectory = directory;
+                }
                 replayDataGridView.DataSource = entries;
                 statusLabel.Text = entries.Count == 0
                     ? "No MP4 replay files found."
                     : entries.Count == 1
                         ? "1 replay file found."
                         : $"{entries.Count} replay files found.";
-                if (usingCachedDirectory)
+                if (usingConfiguredDirectory)
                 {
-                    statusLabel.Text += " Using the last available directory; OBS discovery failed.";
+                    statusLabel.Text += " Using the configured Replay Folder.";
+                }
+                else if (usingCachedDirectory)
+                {
+                    statusLabel.Text += " Using the last available directory.";
+                }
+                if ((usingCachedDirectory || usingConfiguredDirectory) && obsConnected && discoveryFailed)
+                {
                     ShowDiscoveryDiagnostic(lastReplayDiagnostic, recordDirectoryDiagnostic);
                 }
             }
@@ -365,11 +391,33 @@ namespace OBS_Sport_Replay_Controller
                 File.Exists(path);
         }
 
-        private static bool IsValidDirectory(string? directory)
+        private static bool TryGetUsableDirectory(string? directory, out string usableDirectory)
         {
-            return !string.IsNullOrWhiteSpace(directory) &&
-                Path.IsPathFullyQualified(directory) &&
-                Directory.Exists(directory);
+            usableDirectory = string.Empty;
+            if (string.IsNullOrWhiteSpace(directory))
+            {
+                return false;
+            }
+
+            try
+            {
+                if (!Path.IsPathFullyQualified(directory) || !Directory.Exists(directory))
+                {
+                    return false;
+                }
+
+                using IEnumerator<string> files = Directory.EnumerateFiles(
+                    directory,
+                    "*.mp4",
+                    SearchOption.TopDirectoryOnly).GetEnumerator();
+                files.MoveNext();
+                usableDirectory = directory;
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or NotSupportedException)
+            {
+                return false;
+            }
         }
 
         private static IReadOnlyList<ReplayEntry> EnumerateRecentMp4Files(string directory, string sortOption)
@@ -432,7 +480,7 @@ namespace OBS_Sport_Replay_Controller
 
         private string GetSelectedSortOption()
         {
-            return sortComboBox.SelectedItem as string switch
+            return (sortComboBox.SelectedItem as string) switch
             {
                 SortOldestFirst => SortOldestFirst,
                 SortFilenameAscending => SortFilenameAscending,
@@ -592,16 +640,9 @@ namespace OBS_Sport_Replay_Controller
                     },
                     timeout.Token);
 
-                if (!vendorResponse.TryGetProperty("success", out JsonElement successElement) ||
-                    successElement.ValueKind != JsonValueKind.True)
+                if (!TryAcceptVendorResponse(vendorResponse, out string error))
                 {
-                    statusLabel.Text = "OSRP did not accept the replay request. See diagnostic details. The browser remains open.";
-                    MessageBox.Show(
-                        this,
-                        BuildVendorResponseDiagnostic(vendorResponse),
-                        "OSRP replay request diagnostic",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                    statusLabel.Text = $"OSRP did not accept the replay request: {error} The browser remains open.";
                     return;
                 }
 
@@ -614,7 +655,9 @@ namespace OBS_Sport_Replay_Controller
             }
             catch (ObsWebSocketRequestException exception)
             {
-                statusLabel.Text = $"OBS rejected the OSRP vendor replay request (the vendor may be unavailable): {exception.Message}. The browser remains open.";
+                statusLabel.Text = exception.Code == 207
+                    ? $"OBS is not ready to load {replay.Filename}. Wait for OBS to finish loading, then try again. The browser remains open."
+                    : $"OBS rejected the OSRP vendor replay request (the vendor may be unavailable): {exception.Message}. The browser remains open.";
             }
             catch (Exception exception)
             {
@@ -630,133 +673,33 @@ namespace OBS_Sport_Replay_Controller
             }
         }
 
-        private static string BuildVendorResponseDiagnostic(JsonElement response)
+        private static bool TryAcceptVendorResponse(JsonElement response, out string error)
         {
-            bool isEmpty = response.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
-                response.ValueKind == JsonValueKind.Object && !response.EnumerateObject().Any() ||
-                response.ValueKind == JsonValueKind.Array && response.GetArrayLength() == 0 ||
-                response.ValueKind == JsonValueKind.String && string.IsNullOrEmpty(response.GetString());
-
-            StringBuilder diagnostic = new();
-            diagnostic.AppendLine($"responseData is empty: {(isEmpty ? "Yes" : "No")}");
-            diagnostic.AppendLine("Properties and values:");
-            if (response.ValueKind == JsonValueKind.Object)
+            error = "The vendor response is missing a valid success value.";
+            if (response.ValueKind != JsonValueKind.Object ||
+                !response.TryGetProperty("responseData", out JsonElement responseData) ||
+                responseData.ValueKind != JsonValueKind.Object ||
+                !responseData.TryGetProperty("success", out JsonElement success))
             {
-                AppendDiagnosticProperties(diagnostic, response, string.Empty);
-                if (!response.EnumerateObject().Any())
-                {
-                    diagnostic.AppendLine("(none)");
-                }
-            }
-            else
-            {
-                diagnostic.AppendLine($"(not an object): {SerializeDiagnosticJson(response)}");
+                return false;
             }
 
-            diagnostic.AppendLine("Complete responseData JSON:");
-            diagnostic.Append(SerializeDiagnosticJson(response, indented: true));
-            return diagnostic.ToString();
-        }
-
-        private static void AppendDiagnosticProperties(StringBuilder diagnostic, JsonElement element, string parentPath)
-        {
-            if (element.ValueKind == JsonValueKind.Object)
+            if (success.ValueKind == JsonValueKind.True)
             {
-                foreach (JsonProperty property in element.EnumerateObject())
-                {
-                    string propertyPath = string.IsNullOrEmpty(parentPath)
-                        ? property.Name
-                        : $"{parentPath}.{property.Name}";
-                    string value = IsSensitiveProperty(property.Name)
-                        ? "\"[REDACTED]\""
-                        : SerializeDiagnosticJson(property.Value);
-                    diagnostic.AppendLine($"{propertyPath}: {value}");
-                    if (!IsSensitiveProperty(property.Name))
-                    {
-                        AppendDiagnosticProperties(diagnostic, property.Value, propertyPath);
-                    }
-                }
-            }
-            else if (element.ValueKind == JsonValueKind.Array)
-            {
-                int index = 0;
-                foreach (JsonElement item in element.EnumerateArray())
-                {
-                    string itemPath = $"{parentPath}[{index}]";
-                    if (item.ValueKind == JsonValueKind.Object || item.ValueKind == JsonValueKind.Array)
-                    {
-                        AppendDiagnosticProperties(diagnostic, item, itemPath);
-                    }
-                    else
-                    {
-                        diagnostic.AppendLine($"{itemPath}: {SerializeDiagnosticJson(item)}");
-                    }
-                    index++;
-                }
-            }
-        }
-
-        private static string SerializeDiagnosticJson(JsonElement element, bool indented = false)
-        {
-            using MemoryStream stream = new();
-            using (Utf8JsonWriter writer = new(stream, new JsonWriterOptions { Indented = indented }))
-            {
-                WriteDiagnosticJson(writer, element);
+                error = string.Empty;
+                return true;
             }
 
-            return Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        private static void WriteDiagnosticJson(Utf8JsonWriter writer, JsonElement element)
-        {
-            switch (element.ValueKind)
+            if (success.ValueKind == JsonValueKind.False)
             {
-                case JsonValueKind.Undefined:
-                    writer.WriteNullValue();
-                    break;
-                case JsonValueKind.Object:
-                    writer.WriteStartObject();
-                    foreach (JsonProperty property in element.EnumerateObject())
-                    {
-                        writer.WritePropertyName(property.Name);
-                        if (IsSensitiveProperty(property.Name))
-                        {
-                            writer.WriteStringValue("[REDACTED]");
-                        }
-                        else
-                        {
-                            WriteDiagnosticJson(writer, property.Value);
-                        }
-                    }
-                    writer.WriteEndObject();
-                    break;
-                case JsonValueKind.Array:
-                    writer.WriteStartArray();
-                    foreach (JsonElement item in element.EnumerateArray())
-                    {
-                        WriteDiagnosticJson(writer, item);
-                    }
-                    writer.WriteEndArray();
-                    break;
-                default:
-                    element.WriteTo(writer);
-                    break;
+                error = responseData.TryGetProperty("error", out JsonElement errorElement) &&
+                    errorElement.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(errorElement.GetString())
+                        ? errorElement.GetString()!
+                        : "The vendor did not provide an error message.";
             }
-        }
 
-        private static bool IsSensitiveProperty(string propertyName)
-        {
-            string normalizedName = propertyName.Replace("_", string.Empty, StringComparison.Ordinal)
-                .Replace("-", string.Empty, StringComparison.Ordinal);
-            return normalizedName.Contains("password", StringComparison.OrdinalIgnoreCase) ||
-                normalizedName.Contains("passwd", StringComparison.OrdinalIgnoreCase) ||
-                normalizedName.Contains("passphrase", StringComparison.OrdinalIgnoreCase) ||
-                normalizedName.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
-                normalizedName.Contains("token", StringComparison.OrdinalIgnoreCase) ||
-                normalizedName.Contains("auth", StringComparison.OrdinalIgnoreCase) ||
-                normalizedName.Contains("credential", StringComparison.OrdinalIgnoreCase) ||
-                normalizedName.Contains("apikey", StringComparison.OrdinalIgnoreCase) ||
-                normalizedName.Contains("cookie", StringComparison.OrdinalIgnoreCase);
+            return false;
         }
 
         private sealed record ReplayEntry(string Filename, DateTime DateTime, string FileSize, string FullPath);

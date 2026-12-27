@@ -10,6 +10,7 @@ namespace OBS_Sport_Replay_Controller
         private Label portLabel;
         private Label passwordLabel;
         private Label osrpSourceLabel;
+        private Label replayFolderLabel;
         internal TextBox hostTextBox;
         internal NumericUpDown portNumericUpDown;
         internal TextBox passwordTextBox;
@@ -21,6 +22,10 @@ namespace OBS_Sport_Replay_Controller
         internal Label osrpSourcesStatusLabel;
         internal Label connectionSettingsStatusLabel;
         internal CheckBox alwaysOnTopCheckBox;
+        internal FlowLayoutPanel replayFolderPanel;
+        internal TextBox replayFolderTextBox;
+        internal Button replayFolderBrowseButton;
+        internal Label replayFolderStatusLabel;
 
         protected override void Dispose(bool disposing)
         {
@@ -47,6 +52,11 @@ namespace OBS_Sport_Replay_Controller
             osrpSourcesStatusLabel = new Label();
             connectionSettingsStatusLabel = new Label();
             alwaysOnTopCheckBox = new CheckBox();
+            replayFolderLabel = new Label();
+            replayFolderPanel = new FlowLayoutPanel();
+            replayFolderTextBox = new TextBox();
+            replayFolderBrowseButton = new Button();
+            replayFolderStatusLabel = new Label();
             scrollPanel.SuspendLayout();
             settingsLayout.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)portNumericUpDown).BeginInit();
@@ -83,11 +93,14 @@ namespace OBS_Sport_Replay_Controller
             settingsLayout.Controls.Add(osrpSourcesStatusLabel, 1, 8);
             settingsLayout.Controls.Add(connectionSettingsStatusLabel, 1, 9);
             settingsLayout.Controls.Add(alwaysOnTopCheckBox, 1, 10);
+            settingsLayout.Controls.Add(replayFolderLabel, 0, 11);
+            settingsLayout.Controls.Add(replayFolderPanel, 1, 11);
+            settingsLayout.Controls.Add(replayFolderStatusLabel, 1, 12);
             settingsLayout.Dock = DockStyle.Top;
             settingsLayout.Location = new Point(0, 0);
             settingsLayout.Name = "settingsLayout";
             settingsLayout.Padding = new Padding(6);
-            settingsLayout.RowCount = 11;
+            settingsLayout.RowCount = 13;
             settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
             settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
             settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
@@ -99,7 +112,9 @@ namespace OBS_Sport_Replay_Controller
             settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
             settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
             settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
-            settingsLayout.Size = new Size(420, 418);
+            settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
+            settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
+            settingsLayout.Size = new Size(420, 492);
             settingsLayout.TabIndex = 0;
             // 
             // hostLabel
@@ -270,12 +285,64 @@ namespace OBS_Sport_Replay_Controller
             alwaysOnTopCheckBox.Text = "Always on Top";
             alwaysOnTopCheckBox.UseVisualStyleBackColor = true;
             // 
+            // replayFolderLabel
+            replayFolderLabel.Anchor = AnchorStyles.Right;
+            replayFolderLabel.AutoSize = true;
+            replayFolderLabel.Location = new Point(34, 426);
+            replayFolderLabel.Name = "replayFolderLabel";
+            replayFolderLabel.Size = new Size(84, 15);
+            replayFolderLabel.TabIndex = 15;
+            replayFolderLabel.Text = "Replay Folder:";
+            //
+            // replayFolderPanel
+            replayFolderPanel.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            replayFolderPanel.Controls.Add(replayFolderTextBox);
+            replayFolderPanel.Controls.Add(replayFolderBrowseButton);
+            replayFolderPanel.Location = new Point(124, 414);
+            replayFolderPanel.Margin = new Padding(3, 0, 3, 0);
+            replayFolderPanel.Name = "replayFolderPanel";
+            replayFolderPanel.Size = new Size(287, 36);
+            replayFolderPanel.TabIndex = 16;
+            replayFolderPanel.WrapContents = false;
+            //
+            // replayFolderTextBox
+            replayFolderTextBox.BackColor = Color.FromArgb(38, 43, 50);
+            replayFolderTextBox.ForeColor = Color.White;
+            replayFolderTextBox.Location = new Point(0, 6);
+            replayFolderTextBox.Margin = new Padding(0, 6, 6, 0);
+            replayFolderTextBox.Name = "replayFolderTextBox";
+            replayFolderTextBox.ReadOnly = true;
+            replayFolderTextBox.Size = new Size(190, 23);
+            replayFolderTextBox.TabIndex = 17;
+            //
+            // replayFolderBrowseButton
+            replayFolderBrowseButton.BackColor = Color.FromArgb(38, 43, 50);
+            replayFolderBrowseButton.FlatAppearance.BorderColor = Color.FromArgb(92, 111, 130);
+            replayFolderBrowseButton.FlatStyle = FlatStyle.Flat;
+            replayFolderBrowseButton.ForeColor = Color.White;
+            replayFolderBrowseButton.Location = new Point(196, 4);
+            replayFolderBrowseButton.Margin = new Padding(0, 4, 0, 0);
+            replayFolderBrowseButton.Name = "replayFolderBrowseButton";
+            replayFolderBrowseButton.Size = new Size(84, 27);
+            replayFolderBrowseButton.TabIndex = 18;
+            replayFolderBrowseButton.Text = "Browse...";
+            replayFolderBrowseButton.UseVisualStyleBackColor = false;
+            //
+            // replayFolderStatusLabel
+            replayFolderStatusLabel.Dock = DockStyle.Fill;
+            replayFolderStatusLabel.Location = new Point(124, 450);
+            replayFolderStatusLabel.Name = "replayFolderStatusLabel";
+            replayFolderStatusLabel.Size = new Size(287, 38);
+            replayFolderStatusLabel.TabIndex = 19;
+            replayFolderStatusLabel.Text = "No Replay Folder selected.";
+            replayFolderStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
+            //
             // SettingsForm
-            // 
+            //
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             BackColor = Color.FromArgb(25, 29, 34);
-            ClientSize = new Size(420, 438);
+            ClientSize = new Size(420, 500);
             Controls.Add(scrollPanel);
             ForeColor = Color.White;
             MinimumSize = new Size(330, 300);

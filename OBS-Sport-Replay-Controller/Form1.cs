@@ -30,6 +30,7 @@ namespace OBS_Sport_Replay_Controller
         private readonly TextBox hostTextBox;
         private readonly NumericUpDown portNumericUpDown;
         private readonly TextBox passwordTextBox;
+        private readonly TextBox replayFolderTextBox;
         private readonly CheckBox rememberPasswordCheckBox;
         private readonly Button connectButton;
         private readonly Button disconnectButton;
@@ -59,7 +60,11 @@ namespace OBS_Sport_Replay_Controller
         {
             InitializeComponent();
             settingsForm = new SettingsForm();
-            replayBrowserForm = new ReplayBrowserForm(obsWebSocketClient, () => SelectedInputUuid);
+            replayFolderTextBox = settingsForm.replayFolderTextBox;
+            replayBrowserForm = new ReplayBrowserForm(
+                obsWebSocketClient,
+                () => SelectedInputUuid,
+                () => replayFolderTextBox.Text);
             hostTextBox = settingsForm.hostTextBox;
             portNumericUpDown = settingsForm.portNumericUpDown;
             passwordTextBox = settingsForm.passwordTextBox;
@@ -84,6 +89,7 @@ namespace OBS_Sport_Replay_Controller
             portNumericUpDown.ValueChanged += ConnectionSetting_Changed;
             passwordTextBox.TextChanged += ConnectionSetting_Changed;
             rememberPasswordCheckBox.CheckedChanged += ConnectionSetting_Changed;
+            replayFolderTextBox.TextChanged += ReplayFolderSetting_Changed;
             foreach (Button button in GetReplayButtons())
             {
                 button.Click += ReplayButton_Click;
@@ -950,6 +956,50 @@ namespace OBS_Sport_Replay_Controller
             }
         }
 
+        private void ReplayFolderSetting_Changed(object? sender, EventArgs e)
+        {
+            if (restoringConnectionSettings)
+            {
+                return;
+            }
+
+            UpdateReplayFolderStatus();
+            SaveConnectionSettings();
+        }
+
+        private void UpdateReplayFolderStatus()
+        {
+            string path = replayFolderTextBox.Text;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                settingsForm.replayFolderStatusLabel.Text = "No Replay Folder selected. OBS discovery will be used.";
+                return;
+            }
+
+            settingsForm.replayFolderStatusLabel.Text = IsReplayDirectoryAccessible(path)
+                ? "Replay Folder is ready."
+                : "Replay Folder is missing or inaccessible; it will not be used.";
+        }
+
+        private static bool IsReplayDirectoryAccessible(string path)
+        {
+            try
+            {
+                if (!Path.IsPathFullyQualified(path) || !Directory.Exists(path))
+                {
+                    return false;
+                }
+
+                using IEnumerator<string> files = Directory.EnumerateFiles(path, "*.mp4", SearchOption.TopDirectoryOnly).GetEnumerator();
+                files.MoveNext();
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or NotSupportedException)
+            {
+                return false;
+            }
+        }
+
         private void RestoreConnectionSettings()
         {
             if (!File.Exists(ConnectionSettingsFilePath))
@@ -979,6 +1029,8 @@ namespace OBS_Sport_Replay_Controller
                     portNumericUpDown.Value = settings.Port;
                 }
 
+                replayFolderTextBox.Text = settings.ReplayFolderPath ?? string.Empty;
+                UpdateReplayFolderStatus();
                 rememberPasswordCheckBox.Checked = settings.RememberPassword;
                 if (settings.RememberPassword && !string.IsNullOrWhiteSpace(settings.ProtectedPassword))
                 {
@@ -1085,7 +1137,8 @@ namespace OBS_Sport_Replay_Controller
                     Host = hostTextBox.Text,
                     Port = decimal.ToInt32(portNumericUpDown.Value),
                     RememberPassword = rememberPasswordCheckBox.Checked,
-                    ProtectedPassword = encryptedPassword
+                    ProtectedPassword = encryptedPassword,
+                    ReplayFolderPath = replayFolderTextBox.Text
                 };
                 string json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
                 File.WriteAllText(ConnectionSettingsFilePath, json);
@@ -1269,6 +1322,7 @@ namespace OBS_Sport_Replay_Controller
             public int Port { get; set; } = 4455;
             public bool RememberPassword { get; set; }
             public string? ProtectedPassword { get; set; }
+            public string? ReplayFolderPath { get; set; }
         }
 
         private void replayControlsScrollPanel_Paint(object sender, PaintEventArgs e)
