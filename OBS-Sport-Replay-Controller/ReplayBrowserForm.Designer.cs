@@ -5,11 +5,11 @@ namespace OBS_Sport_Replay_Controller
         private System.ComponentModel.IContainer components = null;
         private TableLayoutPanel browserLayout;
         private DataGridView replayDataGridView;
-        private DataGridViewTextBoxColumn filenameColumn;
-        private DataGridViewTextBoxColumn dateTimeColumn;
-        private DataGridViewTextBoxColumn fileSizeColumn;
-        private DataGridViewButtonColumn loadColumn;
+        private DataGridViewImageColumn previewColumn;
+        private DataGridViewTextBoxColumn infoColumn;
+        private Panel statusPanel;
         private Label statusLabel;
+        private FlowLayoutPanel sortPanel;
         private FlowLayoutPanel buttonPanel;
         private Label sortLabel;
         private ComboBox sortComboBox;
@@ -20,13 +20,15 @@ namespace OBS_Sport_Replay_Controller
         {
             DataGridViewCellStyle headerStyle = new DataGridViewCellStyle();
             DataGridViewCellStyle replayRowStyle = new DataGridViewCellStyle();
+            DataGridViewCellStyle previewStyle = new DataGridViewCellStyle();
+            DataGridViewCellStyle infoStyle = new DataGridViewCellStyle();
             browserLayout = new TableLayoutPanel();
             replayDataGridView = new DataGridView();
-            filenameColumn = new DataGridViewTextBoxColumn();
-            dateTimeColumn = new DataGridViewTextBoxColumn();
-            fileSizeColumn = new DataGridViewTextBoxColumn();
-            loadColumn = new DataGridViewButtonColumn();
+            previewColumn = new DataGridViewImageColumn();
+            infoColumn = new DataGridViewTextBoxColumn();
+            statusPanel = new Panel();
             statusLabel = new Label();
+            sortPanel = new FlowLayoutPanel();
             buttonPanel = new FlowLayoutPanel();
             sortLabel = new Label();
             sortComboBox = new ComboBox();
@@ -34,6 +36,8 @@ namespace OBS_Sport_Replay_Controller
             closeButton = new Button();
             browserLayout.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)replayDataGridView).BeginInit();
+            statusPanel.SuspendLayout();
+            sortPanel.SuspendLayout();
             buttonPanel.SuspendLayout();
             SuspendLayout();
 
@@ -41,18 +45,20 @@ namespace OBS_Sport_Replay_Controller
             browserLayout.ColumnCount = 1;
             browserLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             browserLayout.Controls.Add(replayDataGridView, 0, 0);
-            browserLayout.Controls.Add(statusLabel, 0, 1);
-            browserLayout.Controls.Add(buttonPanel, 0, 2);
+            browserLayout.Controls.Add(statusPanel, 0, 1);
+            browserLayout.Controls.Add(sortPanel, 0, 2);
+            browserLayout.Controls.Add(buttonPanel, 0, 3);
             browserLayout.Dock = DockStyle.Fill;
             browserLayout.Location = new Point(0, 0);
             browserLayout.Margin = new Padding(0);
             browserLayout.Name = "browserLayout";
-            browserLayout.Padding = new Padding(8);
-            browserLayout.RowCount = 3;
+            browserLayout.Padding = new Padding(2);
+            browserLayout.RowCount = 4;
             browserLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            browserLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
-            browserLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
-            browserLayout.Size = new Size(620, 390);
+            browserLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22F));
+            browserLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+            browserLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+            browserLayout.Size = new Size(301, 593);
             browserLayout.TabIndex = 0;
 
             replayDataGridView.AllowUserToAddRows = false;
@@ -65,18 +71,15 @@ namespace OBS_Sport_Replay_Controller
             replayDataGridView.Dock = DockStyle.Fill;
             replayDataGridView.EditMode = DataGridViewEditMode.EditProgrammatically;
             replayDataGridView.GridColor = Color.FromArgb(68, 76, 86);
+            replayDataGridView.Margin = new Padding(0);
             replayDataGridView.MultiSelect = false;
             replayDataGridView.Name = "replayDataGridView";
             replayDataGridView.ReadOnly = true;
             replayDataGridView.RowHeadersVisible = false;
-            replayDataGridView.RowTemplate.Height = 42;
+            replayDataGridView.RowTemplate.Height = 96;
             replayDataGridView.ScrollBars = ScrollBars.Vertical;
             replayDataGridView.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
             replayDataGridView.TabIndex = 0;
-            replayDataGridView.Columns.Add(filenameColumn);
-            replayDataGridView.Columns.Add(dateTimeColumn);
-            replayDataGridView.Columns.Add(fileSizeColumn);
-            replayDataGridView.Columns.Add(loadColumn);
 
             replayDataGridView.EnableHeadersVisualStyles = false;
             replayDataGridView.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
@@ -96,46 +99,55 @@ namespace OBS_Sport_Replay_Controller
             replayRowStyle.SelectionBackColor = Color.FromArgb(62, 54, 92);
             replayRowStyle.SelectionForeColor = Color.White;
 
-            filenameColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-            filenameColumn.DataPropertyName = "Filename";
-            filenameColumn.HeaderText = "Replay filename";
-            filenameColumn.MinimumWidth = 220;
-            filenameColumn.Name = "filenameColumn";
-            filenameColumn.ReadOnly = true;
+            previewColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+            previewStyle.NullValue = null;
+            previewColumn.DefaultCellStyle = previewStyle;
+            previewColumn.HeaderText = "PREVIEW";
+            previewColumn.ImageLayout = DataGridViewImageCellLayout.Zoom;
+            previewColumn.Name = "Preview";
+            previewColumn.ReadOnly = true;
+            previewColumn.Resizable = DataGridViewTriState.False;
+            previewColumn.Width = 166;
 
-            dateTimeColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells;
-            dateTimeColumn.DataPropertyName = "DateTime";
-            dateTimeColumn.DefaultCellStyle = new DataGridViewCellStyle { Format = "yyyy-MM-dd HH:mm:ss" };
-            dateTimeColumn.HeaderText = "Date and time";
-            dateTimeColumn.MinimumWidth = 150;
-            dateTimeColumn.Name = "dateTimeColumn";
-            dateTimeColumn.ReadOnly = true;
+            infoColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+            infoStyle.WrapMode = DataGridViewTriState.True;
+            infoColumn.DefaultCellStyle = infoStyle;
+            infoColumn.HeaderText = "INFO";
+            infoColumn.MinimumWidth = 65;
+            infoColumn.Name = "Info";
+            infoColumn.ReadOnly = true;
+            infoColumn.Resizable = DataGridViewTriState.True;
+            infoColumn.SortMode = DataGridViewColumnSortMode.NotSortable;
+            infoColumn.Width = 130;
+            replayDataGridView.Columns.AddRange(new DataGridViewColumn[] { previewColumn, infoColumn });
 
-            fileSizeColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells;
-            fileSizeColumn.DataPropertyName = "FileSize";
-            fileSizeColumn.HeaderText = "File size";
-            fileSizeColumn.MinimumWidth = 90;
-            fileSizeColumn.Name = "fileSizeColumn";
-            fileSizeColumn.ReadOnly = true;
-
-            loadColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
-            loadColumn.FlatStyle = FlatStyle.Flat;
-            loadColumn.HeaderText = "LOAD";
-            loadColumn.Name = "loadColumn";
-            loadColumn.Text = "LOAD";
-            loadColumn.UseColumnTextForButtonValue = true;
-            loadColumn.Width = 74;
-
-            replayDataGridView.CellContentClick += ReplayDataGridView_CellContentClick;
+            replayDataGridView.CellMouseClick += ReplayDataGridView_CellMouseClick;
             replayDataGridView.CellMouseDoubleClick += ReplayDataGridView_CellMouseDoubleClick;
+            replayDataGridView.ColumnWidthChanged += ReplayDataGridView_ColumnWidthChanged;
+
+            statusPanel.AutoScroll = true;
+            statusPanel.BackColor = Color.FromArgb(25, 29, 34);
+            statusPanel.Controls.Add(statusLabel);
+            statusPanel.Dock = DockStyle.Fill;
+            statusPanel.Margin = new Padding(0);
+            statusPanel.Name = "statusPanel";
 
             statusLabel.AutoSize = false;
             statusLabel.BackColor = Color.FromArgb(25, 29, 34);
-            statusLabel.Dock = DockStyle.Fill;
             statusLabel.ForeColor = Color.FromArgb(210, 216, 223);
+            statusLabel.Location = new Point(0, 0);
+            statusLabel.Margin = new Padding(0);
             statusLabel.Name = "statusLabel";
+            statusLabel.Size = new Size(297, 22);
             statusLabel.Text = "Ready.";
-            statusLabel.TextAlign = ContentAlignment.MiddleLeft;
+            statusLabel.TextAlign = ContentAlignment.TopLeft;
+
+            sortPanel.BackColor = Color.FromArgb(25, 29, 34);
+            sortPanel.Dock = DockStyle.Fill;
+            sortPanel.FlowDirection = FlowDirection.LeftToRight;
+            sortPanel.Margin = new Padding(0);
+            sortPanel.Name = "sortPanel";
+            sortPanel.TabIndex = 2;
 
             buttonPanel.BackColor = Color.FromArgb(25, 29, 34);
             buttonPanel.Dock = DockStyle.Fill;
@@ -143,12 +155,12 @@ namespace OBS_Sport_Replay_Controller
             buttonPanel.Margin = new Padding(0);
             buttonPanel.Name = "buttonPanel";
             buttonPanel.Padding = new Padding(0);
-            buttonPanel.TabIndex = 2;
+            buttonPanel.TabIndex = 3;
 
             sortLabel.Anchor = AnchorStyles.Left;
             sortLabel.AutoSize = true;
             sortLabel.ForeColor = Color.White;
-            sortLabel.Margin = new Padding(0, 9, 6, 0);
+            sortLabel.Margin = new Padding(0, 7, 6, 0);
             sortLabel.Name = "sortLabel";
             sortLabel.Text = "Sort:";
 
@@ -156,7 +168,7 @@ namespace OBS_Sport_Replay_Controller
             sortComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
             sortComboBox.FlatStyle = FlatStyle.Flat;
             sortComboBox.ForeColor = Color.White;
-            sortComboBox.Margin = new Padding(0, 5, 12, 0);
+            sortComboBox.Margin = new Padding(0, 3, 12, 0);
             sortComboBox.Name = "sortComboBox";
             sortComboBox.Size = new Size(180, 23);
             sortComboBox.TabIndex = 0;
@@ -193,24 +205,27 @@ namespace OBS_Sport_Replay_Controller
             closeButton.UseVisualStyleBackColor = false;
             closeButton.Click += CloseButton_Click;
 
-            buttonPanel.Controls.Add(sortLabel);
-            buttonPanel.Controls.Add(sortComboBox);
+            sortPanel.Controls.Add(sortLabel);
+            sortPanel.Controls.Add(sortComboBox);
             buttonPanel.Controls.Add(refreshButton);
             buttonPanel.Controls.Add(closeButton);
 
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             BackColor = Color.FromArgb(25, 29, 34);
-            ClientSize = new Size(620, 390);
+            ClientSize = new Size(301, 593);
             Controls.Add(browserLayout);
             ForeColor = Color.White;
-            MinimumSize = new Size(520, 330);
+            MinimumSize = new Size(252, 632);
             Name = "ReplayBrowserForm";
             StartPosition = FormStartPosition.CenterParent;
             Text = "Replay Browser";
 
             browserLayout.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)replayDataGridView).EndInit();
+            statusPanel.ResumeLayout(false);
+            sortPanel.ResumeLayout(false);
+            sortPanel.PerformLayout();
             buttonPanel.ResumeLayout(false);
             ResumeLayout(false);
         }

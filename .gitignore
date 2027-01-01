@@ -3,6 +3,10 @@
 ##
 ## Get latest from https://github.com/github/gitignore/blob/master/VisualStudio.gitignore
 
+# Local FFmpeg executables
+/OBS-Sport-Replay-Controller/tools/ffmpeg.exe
+/OBS-Sport-Replay-Controller/tools/ffprobe.exe
+
 # User-specific files
 *.rsuser
 *.suo

@@ -10,6 +10,7 @@ namespace OBS_Sport_Replay_Controller
         private const int PersistedRowCount = 2;
         private const int ObsNotReadyStatus = 207;
         private const int DiscoveryAttempts = 4;
+        private static readonly TimeSpan StartupConnectionTimeout = TimeSpan.FromSeconds(15);
         private static readonly string LayoutFilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "OBS Sport Replay Controller",
@@ -41,6 +42,12 @@ namespace OBS_Sport_Replay_Controller
         private readonly CheckBox alwaysOnTopCheckBox;
         private bool closeCleanupStarted;
         private bool allowFormClose;
+        private bool startupConnectionSettingsValid = true;
+        private bool startupConnectionScheduled;
+        private bool manualConnectionStarted;
+        private bool connectionAttemptInProgress;
+        private CancellationTokenSource? startupConnectionCancellation;
+        private Task? startupConnectionTask;
         private int sourceDiscoveryGeneration;
         private int activityGeneration;
         private long activityConnectionId;
@@ -97,13 +104,45 @@ namespace OBS_Sport_Replay_Controller
                 button.MouseUp += ReplayButton_MouseUp;
             }
 
+            Shown += Form1_Shown;
             FormClosing += Form1_FormClosing;
             UpdateConnectionControls(obsWebSocketClient.State);
+        }
+
+        internal void SetApplicationIcon(Icon icon)
+        {
+            Icon = icon;
+            settingsForm.Icon = icon;
+            replayBrowserForm.Icon = icon;
         }
 
         private void Form1_Load(object? sender, EventArgs e)
         {
             UpdateResponsiveLayouts();
+        }
+
+        private async void Form1_Shown(object? sender, EventArgs e)
+        {
+            if (startupConnectionScheduled || DesignMode ||
+                System.ComponentModel.LicenseManager.UsageMode == System.ComponentModel.LicenseUsageMode.Designtime)
+            {
+                return;
+            }
+            startupConnectionScheduled = true;
+            await Task.Yield();
+            if (closeCleanupStarted || IsDisposed || Disposing || manualConnectionStarted ||
+                connectionAttemptInProgress || obsWebSocketClient.State != ObsWebSocketConnectionState.Disconnected)
+            {
+                return;
+            }
+            if (!startupConnectionSettingsValid)
+            {
+                connectionStatusLabel.Text = "Automatic connection skipped. Check saved connection settings.";
+                return;
+            }
+
+            startupConnectionTask = ConnectToObsAsync(automatic: true);
+            await startupConnectionTask;
         }
 
         private void SetupButton_Click(object? sender, EventArgs e)
@@ -128,30 +167,108 @@ namespace OBS_Sport_Replay_Controller
 
         private async void ConnectButton_Click(object? sender, EventArgs e)
         {
-            SaveConnectionSettings();
-            connectButton.Enabled = false;
-            disconnectButton.Enabled = false;
+            manualConnectionStarted = true;
+            await ConnectToObsAsync(automatic: false);
+        }
 
+        private async Task ConnectToObsAsync(bool automatic)
+        {
+            if (closeCleanupStarted || IsDisposed || Disposing || connectionAttemptInProgress ||
+                obsWebSocketClient.State != ObsWebSocketConnectionState.Disconnected)
+            {
+                return;
+            }
+
+            connectionAttemptInProgress = true;
             try
             {
+                string host = hostTextBox.Text.Trim();
+                int port = decimal.ToInt32(portNumericUpDown.Value);
                 string password = passwordTextBox.Text;
-                await obsWebSocketClient.ConnectAsync(
-                    hostTextBox.Text.Trim(),
-                    decimal.ToInt32(portNumericUpDown.Value),
-                    string.IsNullOrEmpty(password) ? null : password);
+                if (!automatic)
+                {
+                    SaveConnectionSettings();
+                }
+                connectButton.Enabled = false;
+                disconnectButton.Enabled = false;
+
+                if (automatic)
+                {
+                    using CancellationTokenSource cancellation = new();
+                    startupConnectionCancellation = cancellation;
+                    try
+                    {
+                        await ConnectAtStartupAsync(host, port, string.IsNullOrEmpty(password) ? null : password, cancellation);
+                    }
+                    finally
+                    {
+                        startupConnectionCancellation = null;
+                    }
+                }
+                else
+                {
+                    await obsWebSocketClient.ConnectAsync(host, port, string.IsNullOrEmpty(password) ? null : password);
+                }
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                if (!closeCleanupStarted)
+                if (!closeCleanupStarted && !IsDisposed && !Disposing)
                 {
                     UpdateConnectionControls(obsWebSocketClient.State);
-                    MessageBox.Show(
-                        this,
-                        "Unable to connect to OBS. Check the host, port, password, and OBS WebSocket settings.",
-                        "OBS Connection Error",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                    if (automatic)
+                    {
+                        connectionSettingsStatusLabel.Text = exception is TimeoutException
+                            ? "Automatic connection timed out. Check OBS and connect manually."
+                            : "Automatic connection failed. Check OBS settings and connect manually.";
+                    }
+                    else
+                    {
+                        MessageBox.Show(
+                            this,
+                            "Unable to connect to OBS. Check the host, port, password, and OBS WebSocket settings.",
+                            "OBS Connection Error",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error);
+                    }
                 }
+            }
+            finally
+            {
+                connectionAttemptInProgress = false;
+                if (!closeCleanupStarted && !IsDisposed && !Disposing)
+                {
+                    UpdateConnectionControls(obsWebSocketClient.State);
+                }
+            }
+        }
+
+        private async Task ConnectAtStartupAsync(string host, int port, string? password, CancellationTokenSource cancellation)
+        {
+            using CancellationTokenSource deadlineCancellation = new();
+            Task connectionTask = obsWebSocketClient.ConnectAsync(host, port, password, cancellation.Token);
+            Task deadlineTask = Task.Delay(StartupConnectionTimeout, deadlineCancellation.Token);
+            bool timedOut = false;
+            try
+            {
+                Task completed = await Task.WhenAny(connectionTask, deadlineTask).ConfigureAwait(false);
+                if (completed == deadlineTask && !connectionTask.IsCompleted && !obsWebSocketClient.IsConnected)
+                {
+                    timedOut = true;
+                    cancellation.Cancel();
+                }
+
+                try
+                {
+                    await connectionTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException exception) when (timedOut)
+                {
+                    throw new TimeoutException("The automatic OBS connection timed out.", exception);
+                }
+            }
+            finally
+            {
+                deadlineCancellation.Cancel();
             }
         }
 
@@ -514,8 +631,8 @@ namespace OBS_Sport_Replay_Controller
         private void UpdateConnectionControls(ObsWebSocketConnectionState state)
         {
             connectionStatusLabel.Text = $"Connection Status: {state}";
-            connectButton.Enabled = state == ObsWebSocketConnectionState.Disconnected;
-            disconnectButton.Enabled = state == ObsWebSocketConnectionState.Connected;
+            connectButton.Enabled = !connectionAttemptInProgress && state == ObsWebSocketConnectionState.Disconnected;
+            disconnectButton.Enabled = !connectionAttemptInProgress && state == ObsWebSocketConnectionState.Connected;
             osrpSourceComboBox.Enabled = state == ObsWebSocketConnectionState.Connected &&
                 osrpSourceComboBox.Items.Count > 0;
         }
@@ -534,6 +651,7 @@ namespace OBS_Sport_Replay_Controller
             }
 
             closeCleanupStarted = true;
+            startupConnectionCancellation?.Cancel();
             SaveWindowSettings();
             connectButton.Enabled = false;
             disconnectButton.Enabled = false;
@@ -542,6 +660,10 @@ namespace OBS_Sport_Replay_Controller
 
             try
             {
+                if (startupConnectionTask != null)
+                {
+                    await startupConnectionTask;
+                }
                 await obsWebSocketClient.DisposeAsync();
             }
             catch (Exception)
@@ -1002,11 +1124,6 @@ namespace OBS_Sport_Replay_Controller
 
         private void RestoreConnectionSettings()
         {
-            if (!File.Exists(ConnectionSettingsFilePath))
-            {
-                return;
-            }
-
             restoringConnectionSettings = true;
             try
             {
@@ -1014,6 +1131,7 @@ namespace OBS_Sport_Replay_Controller
                 ConnectionSettings? settings = JsonSerializer.Deserialize<ConnectionSettings>(json);
                 if (settings == null)
                 {
+                    startupConnectionSettingsValid = false;
                     connectionSettingsStatusLabel.Text = "Saved connection settings are invalid.";
                     return;
                 }
@@ -1029,10 +1147,16 @@ namespace OBS_Sport_Replay_Controller
                     portNumericUpDown.Value = settings.Port;
                 }
 
+                if (!IsValidSavedConnectionEndpoint(settings.Host, settings.Port))
+                {
+                    startupConnectionSettingsValid = false;
+                    connectionSettingsStatusLabel.Text = "Saved OBS host or port is invalid. Check settings.";
+                }
+
                 replayFolderTextBox.Text = settings.ReplayFolderPath ?? string.Empty;
                 UpdateReplayFolderStatus();
                 rememberPasswordCheckBox.Checked = settings.RememberPassword;
-                if (settings.RememberPassword && !string.IsNullOrWhiteSpace(settings.ProtectedPassword))
+                if (settings.RememberPassword && !string.IsNullOrEmpty(settings.ProtectedPassword))
                 {
                     try
                     {
@@ -1052,38 +1176,59 @@ namespace OBS_Sport_Replay_Controller
                     }
                     catch (CryptographicException)
                     {
+                        startupConnectionSettingsValid = false;
                         connectionSettingsStatusLabel.Text = "Saved password could not be decrypted. Enter it again.";
                     }
                     catch (FormatException)
                     {
+                        startupConnectionSettingsValid = false;
                         connectionSettingsStatusLabel.Text = "Saved password is invalid. Enter it again.";
                     }
                     catch (PlatformNotSupportedException)
                     {
+                        startupConnectionSettingsValid = false;
                         connectionSettingsStatusLabel.Text = "Password protection is unavailable. Enter the password again.";
                     }
                 }
-                else
+                else if (startupConnectionSettingsValid)
                 {
                     connectionSettingsStatusLabel.Text = "Connection settings restored.";
                 }
             }
+            catch (FileNotFoundException)
+            {
+            }
+            catch (DirectoryNotFoundException)
+            {
+            }
             catch (JsonException)
             {
+                startupConnectionSettingsValid = false;
                 connectionSettingsStatusLabel.Text = "Saved connection settings are corrupted.";
             }
             catch (IOException)
             {
+                startupConnectionSettingsValid = false;
                 connectionSettingsStatusLabel.Text = "Saved connection settings could not be read.";
             }
             catch (UnauthorizedAccessException)
             {
+                startupConnectionSettingsValid = false;
                 connectionSettingsStatusLabel.Text = "Saved connection settings could not be read.";
             }
             finally
             {
                 restoringConnectionSettings = false;
             }
+        }
+
+        private static bool IsValidSavedConnectionEndpoint(string? host, int port)
+        {
+            return !string.IsNullOrWhiteSpace(host) && port > 0 && port <= 65535 &&
+                Uri.TryCreate($"ws://{host.Trim()}:{port}", UriKind.Absolute, out Uri? endpoint) &&
+                !string.IsNullOrEmpty(endpoint.Host) && endpoint.Port == port &&
+                string.IsNullOrEmpty(endpoint.UserInfo) && endpoint.AbsolutePath == "/" &&
+                string.IsNullOrEmpty(endpoint.Query) && string.IsNullOrEmpty(endpoint.Fragment);
         }
 
         private void SaveConnectionSettings()
